@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Differential Steering Path Planner</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #main-container {
+            display: flex;
+            flex-direction: row;
+            justify-content: center;
+            align-items: center;
+            width: 95vw;
+            height: 95vh;
+            background-color: #ffffff;
+            border-radius: 1rem;
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.1);
+            padding: 1rem;
+            box-sizing: border-box;
+            gap: 1rem;
+        }
+        #side-panel {
+            flex: 0 0 250px;
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+            height: 100%;
+            overflow-y: auto;
+        }
+        .status-box {
+            display: flex;
+            flex-direction: column;
+            padding: 1rem;
+            background-color: #f9fafb;
+            border-radius: 0.75rem;
+            box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.06);
+            border: 1px solid #e5e7eb;
+        }
+        #canvas-container {
+            flex-grow: 1;
+            position: relative;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100%;
+            border-radius: 0.75rem;
+            overflow: hidden;
+        }
+        canvas {
+            border: 4px solid #d1d5db;
+            border-radius: 0.75rem;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            background-image: url('path_diagram.jpg');
+            background-size: contain;
+            background-repeat: no-repeat;
+            background-position: center;
+        }
+        #turning-points-list {
+            max-height: 200px;
+            overflow-y: auto;
+            list-style: none;
+            padding: 0;
+            margin-top: 0.5rem;
+        }
+        #turning-points-list li {
+            background-color: #fff;
+            border-radius: 0.5rem;
+            padding: 0.5rem;
+            margin-bottom: 0.5rem;
+            border: 1px solid #e5e7eb;
+        }
+        .btn {
+            background-color: #4f46e5;
+            color: #ffffff;
+            font-weight: 600;
+            padding: 0.75rem 1.5rem;
+            border-radius: 0.75rem;
+            text-align: center;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+        .btn:hover {
+            background-color: #4338ca;
+        }
+        .btn:disabled {
+            background-color: #9ca3af;
+            cursor: not-allowed;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+        .control-group label {
+            font-size: 0.875rem;
+            font-weight: 500;
+            color: #4b5563;
+        }
+    </style>
+</head>
+<body>
+
+<div id="main-container">
+    <div id="side-panel">
+        <h1 class="text-2xl font-bold text-gray-800 mb-4 text-center">Path Planner</h1>
+        <div class="status-box">
+            <h3 class="text-xl font-semibold mb-2">Controls</h3>
+            <div class="flex flex-col gap-2">
+                <button id="set-start-btn" class="btn">Set Start Point</button>
+                <button id="add-point-btn" class="btn" disabled>Add Next Point</button>
+                <div class="control-group">
+                    <label for="turn-type">Turning Style:</label>
+                    <select id="turn-type" class="p-2 border border-gray-300 rounded-md">
+                        <option value="axial">Turn About Axis</option>
+                        <option value="pivot">Pivot Turn</option>
+                    </select>
+                </div>
+                <button id="play-btn" class="btn" disabled>Play Animation</button>
+                <button id="stop-btn" class="btn" disabled>Stop Animation</button>
+                <button id="reset-btn" class="btn">Reset Path</button>
+            </div>
+        </div>
+        <div class="status-box">
+            <h3 class="text-xl font-semibold mb-2">Status</h3>
+            <p class="text-sm text-gray-600">Click on the map to set a point after clicking a button.</p>
+            <p class="mt-2 text-sm">Status: <span id="planner-status" class="font-medium">Ready</span></p>
+            <p class="text-sm">Number of Points: <span id="num-points-display" class="font-mono text-gray-700">0</span></p>
+            <p class="text-sm">Total Distance: <span id="total-distance-display" class="font-mono text-gray-700">0 cm</span></p>
+        </div>
+        
+        <div class="status-box">
+            <h3 class="text-xl font-semibold mb-2">Path Details</h3>
+            <p class="text-sm">Turning Points and Angles:</p>
+            <ul id="turning-points-list">
+                <li class="text-sm text-gray-500">No path planned.</li>
+            </ul>
+            
+        </div>
+    </div>
+    
+    <div id="canvas-container">
+        <canvas id="path-canvas"></canvas>
+    </div>
+</div>
+
+<script>
+    // ====================================================================================
+    // 1. A* PATHFINDING ALGORITHM
+    // ====================================================================================
+    
+    class Vector {
+        constructor(x, y) { this.x = x; this.y = y; }
+        equals(other) { return this.x === other.x && this.y === other.y; }
+        distance(other) { return Math.sqrt(Math.pow(this.x - other.x, 2) + Math.pow(this.y - other.y, 2)); }
+    }
+    class AStarNode {
+        constructor(vector, parent = null) {
+            this.vector = vector; this.parent = parent; this.gCost = 0; this.hCost = 0; this.fCost = 0;
+        }
+    }
+    const heuristic = (vectorA, vectorB) => Math.abs(vectorA.x - vectorB.x) + Math.abs(vectorA.y - vectorB.y);
+    const findPath = (start, end, grid, scale) => {
+        let openSet = []; let closedSet = [];
+        const startNode = new AStarNode(new Vector(Math.floor(start.x / scale), Math.floor(start.y / scale)));
+        const endNode = new AStarNode(new Vector(Math.floor(end.x / scale), Math.floor(end.y / scale)));
+        openSet.push(startNode);
+        while (openSet.length > 0) {
+            let currentNode = openSet[0];
+            for (let i = 1; i < openSet.length; i++) {
+                if (openSet[i].fCost < currentNode.fCost || (openSet[i].fCost === currentNode.fCost && openSet[i].hCost < currentNode.hCost)) {
+                    currentNode = openSet[i];
+                }
+            }
+            openSet = openSet.filter(node => !node.vector.equals(currentNode.vector));
+            closedSet.push(currentNode);
+            if (currentNode.vector.equals(endNode.vector)) {
+                let path = []; let temp = currentNode;
+                while (temp !== null) {
+                    path.push(new Vector(temp.vector.x * scale + scale / 2, temp.vector.y * scale + scale / 2));
+                    temp = temp.parent;
+                }
+                return path.reverse();
+            }
+            const neighbors = [
+                new Vector(currentNode.vector.x, currentNode.vector.y + 1), new Vector(currentNode.vector.x, currentNode.vector.y - 1),
+                new Vector(currentNode.vector.x + 1, currentNode.vector.y), new Vector(currentNode.vector.x - 1, currentNode.vector.y),
+                new Vector(currentNode.vector.x + 1, currentNode.vector.y + 1), new Vector(currentNode.vector.x + 1, currentNode.vector.y - 1),
+                new Vector(currentNode.vector.x - 1, currentNode.vector.y + 1), new Vector(currentNode.vector.x - 1, currentNode.vector.y - 1),
+            ];
+            for (const neighborPos of neighbors) {
+                if (neighborPos.x >= 0 && neighborPos.x < grid.width / scale && neighborPos.y >= 0 && neighborPos.y < grid.height / scale) {
+                    const inClosedSet = closedSet.some(node => node.vector.equals(neighborPos));
+                    if (!inClosedSet) {
+                        const newNeighbor = new AStarNode(neighborPos, currentNode);
+                        newNeighbor.gCost = currentNode.gCost + 1;
+                        newNeighbor.hCost = heuristic(neighborPos, endNode.vector);
+                        newNeighbor.fCost = newNeighbor.gCost + newNeighbor.hCost;
+                        const inOpenSet = openSet.find(node => node.vector.equals(newNeighbor.vector));
+                        if (inOpenSet && newNeighbor.gCost < inOpenSet.gCost) {
+                            inOpenSet.gCost = newNeighbor.gCost;
+                            inOpenSet.parent = currentNode;
+                            inOpenSet.fCost = inOpenSet.gCost + inOpenSet.hCost;
+                        } else if (!inOpenSet) {
+                            openSet.push(newNeighbor);
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    };
+
+
+    // ====================================================================================
+    // 2. PATH PLANNER LOGIC & ANIMATION
+    // ====================================================================================
+    
+    let pathCanvas, pathCtx;
+    let pathImage = new Image();
+    
+    let plannedPath = [];
+    let pathPoints = []; // Stores user-set points
+    const gridScale = 20;
+
+    // Robot state
+    let robot = {
+        x: 0,
+        y: 0,
+        angle: 0, // in radians
+        moving: false
+    };
+
+    // Animation state variables
+    let animationFrameId = null;
+    let pathIndex = 0; // Current index in the plannedPath array
+    const LOOKAHEAD_DISTANCE_PX = 50; // The distance the robot looks ahead on the path
+    const STOP_THRESHOLD_PX = 15; // New threshold to stop the robot near the final point
+    let turnType = 'axial'; // 'axial' or 'pivot'
+
+    // UI state management
+    let mode = 'idle'; // can be 'idle', 'settingStart', 'settingEnd'
+
+    // Physical dimensions of the calibration diagram in centimeters, based on user input.
+    const DIAGRAM_WIDTH_CM = 200;
+    const DIAGRAM_HEIGHT_CM = 110;
+
+    // Robot dimensions in centimeters
+    const ROBOT_WIDTH_CM = 15;
+    const ROBOT_LENGTH_CM = 20; // Represents distance between wheels
+    const ROBOT_WHEEL_RADIUS_CM = 3;
+    const WHEEL_SPACING_CM = 12; // Distance between wheels
+    const WHEEL_OFFSET_CM = 8; // Distance of wheels from robot center (front/back)
+
+    window.onload = function() {
+        pathCanvas = document.getElementById('path-canvas');
+        pathCtx = pathCanvas.getContext('2d');
+
+        pathImage.src = 'path_diagram.jpeg';
+        pathImage.onload = () => {
+            resizeCanvas();
+        };
+        
+        window.addEventListener('resize', resizeCanvas);
+        pathCanvas.addEventListener('click', handlePathCanvasClick);
+        document.getElementById('set-start-btn').addEventListener('click', () => setMode('settingStart'));
+        document.getElementById('add-point-btn').addEventListener('click', () => setMode('settingEnd'));
+        document.getElementById('play-btn').addEventListener('click', playAnimation);
+        document.getElementById('stop-btn').addEventListener('click', stopAnimation);
+        document.getElementById('reset-btn').addEventListener('click', resetPlanner);
+        document.getElementById('turn-type').addEventListener('change', (e) => turnType = e.target.value);
+    };
+
+    function setMode(newMode) {
+        mode = newMode;
+        document.getElementById('set-start-btn').disabled = (mode === 'settingStart');
+        document.getElementById('add-point-btn').disabled = (mode !== 'settingEnd' && pathPoints.length === 0);
+        document.getElementById('play-btn').disabled = (plannedPath.length === 0);
+        document.getElementById('stop-btn').disabled = true;
+        document.getElementById('planner-status').innerText = `Click on the map to set the ${newMode === 'settingStart' ? 'start' : 'next'} point.`;
+    }
+
+    function resetPlanner() {
+        stopAnimation();
+        pathPoints = [];
+        plannedPath = [];
+        robot = { x: 0, y: 0, angle: 0, moving: false };
+        document.getElementById('num-points-display').innerText = '0';
+        document.getElementById('total-distance-display').innerText = '0 cm';
+        document.getElementById('turning-points-list').innerHTML = `<li class="text-sm text-gray-500">No path planned.</li>`;
+        setMode('idle');
+        document.getElementById('set-start-btn').disabled = false;
+        document.getElementById('add-point-btn').disabled = true;
+        document.getElementById('play-btn').disabled = true;
+        drawStaticScene();
+    }
+
+
+    function resizeCanvas() {
+        const container = document.getElementById('canvas-container');
+        pathCanvas.width = container.offsetWidth;
+        pathCanvas.height = container.offsetHeight;
+        drawStaticScene();
+    }
+    
+    /**
+     * Converts a pixel coordinate to a centimeter value based on the diagram's calibration.
+     */
+    function convertToCm(px, axis) {
+        if (axis === 'x') {
+            return (px / pathCanvas.width) * DIAGRAM_WIDTH_CM;
+        } else if (axis === 'y') {
+            return (px / pathCanvas.height) * DIAGRAM_HEIGHT_CM;
+        }
+        return 0;
+    }
+    
+    /**
+     * Converts a centimeter value to a pixel coordinate.
+     */
+    function convertToPx(cm, axis) {
+        if (axis === 'x') {
+            return (cm / DIAGRAM_WIDTH_CM) * pathCanvas.width;
+        } else if (axis === 'y') {
+            return (cm / DIAGRAM_HEIGHT_CM) * pathCanvas.height;
+        }
+        return 0;
+    }
+
+
+    /**
+     * Draws the robot with wheels at the front and a front indicator.
+     */
+    function drawRobot() {
+        const robotWidthPx = convertToPx(ROBOT_WIDTH_CM, 'x');
+        const robotLengthPx = convertToPx(ROBOT_LENGTH_CM, 'y');
+        const wheelWidthPx = convertToPx(ROBOT_WHEEL_RADIUS_CM, 'x') * 0.7; // Thin wheels
+        const wheelLengthPx = convertToPx(ROBOT_WHEEL_RADIUS_CM * 2, 'y');
+        const wheelOffsetPx = convertToPx(WHEEL_OFFSET_CM, 'y');
+        const wheelSpacingPx = convertToPx(WHEEL_SPACING_CM, 'x');
+
+        // Save the current state of the canvas
+        pathCtx.save();
+        
+        // Translate to the center of the robot for rotation
+        pathCtx.translate(robot.x, robot.y);
+        
+        // Rotate the canvas
+        pathCtx.rotate(robot.angle);
+
+        // Draw robot body (rectangle)
+        pathCtx.fillStyle = '#6b7280';
+        pathCtx.strokeStyle = '#374151';
+        pathCtx.lineWidth = 2;
+        pathCtx.beginPath();
+        pathCtx.roundRect(-robotWidthPx / 2, -robotLengthPx / 2, robotWidthPx, robotLengthPx, 5);
+        pathCtx.fill();
+        pathCtx.stroke();
+        
+        // Draw wheels at the front of the robot
+        pathCtx.fillStyle = '#1f2937';
+        
+        // Left wheel
+        pathCtx.beginPath();
+        pathCtx.roundRect(-wheelSpacingPx / 2 - wheelWidthPx / 2, -wheelOffsetPx - wheelLengthPx/2, wheelWidthPx, wheelLengthPx, 3);
+        pathCtx.fill();
+        pathCtx.stroke();
+        
+        // Right wheel
+        pathCtx.beginPath();
+        pathCtx.roundRect(wheelSpacingPx / 2 - wheelWidthPx / 2, -wheelOffsetPx - wheelLengthPx/2, wheelWidthPx, wheelLengthPx, 3);
+        pathCtx.fill();
+        pathCtx.stroke();
+
+        // Draw a red circle to indicate the front of the robot
+        pathCtx.fillStyle = 'red';
+        pathCtx.beginPath();
+        pathCtx.arc(0, -robotLengthPx / 2, 5, 0, 2 * Math.PI);
+        pathCtx.fill();
+
+
+        // Restore the canvas to its previous state
+        pathCtx.restore();
+    }
+
+
+    /**
+     * Draws the static elements of the scene (path, start/end points).
+     */
+    function drawStaticScene() {
+        // Draw background image
+        if (pathImage.complete && pathImage.naturalWidth > 0) {
+            pathCtx.drawImage(pathImage, 0, 0, pathCanvas.width, pathCanvas.height);
+        } else {
+            pathCtx.clearRect(0, 0, pathCanvas.width, pathCanvas.height);
+        }
+
+        if (plannedPath && plannedPath.length > 0) {
+            drawPath(plannedPath, pathCtx);
+        }
+        pathPoints.forEach((point, index) => {
+            const color = (index === 0) ? 'blue' : 'red';
+            drawCircle(point.x, point.y, color, pathCtx);
+        });
+        drawRobot();
+    }
+    
+    function handlePathCanvasClick(event) {
+        if (animationFrameId !== null) return; // Prevent interaction during animation
+
+        const rect = pathCanvas.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+
+        if (mode === 'settingStart') {
+            pathPoints = [{ x, y }];
+            plannedPath = [];
+            robot.x = x;
+            robot.y = y;
+            robot.angle = -Math.PI / 2;
+            document.getElementById('num-points-display').innerText = '1 (Start)';
+            document.getElementById('total-distance-display').innerText = '0 cm';
+            document.getElementById('turning-points-list').innerHTML = `<li class="text-sm text-gray-500">No path planned.</li>`;
+            setMode('settingEnd'); // <-- Change to settingEnd
+            document.getElementById('add-point-btn').disabled = false;
+        } else if (mode === 'settingEnd' && pathPoints.length > 0) {
+            const newPoint = { x, y };
+            const lastPoint = pathPoints[pathPoints.length - 1];
+            
+            let newPathSegment = findPath(lastPoint, newPoint, { width: pathCanvas.width, height: pathCanvas.height }, gridScale);
+            
+            if (!newPathSegment) {
+                // Fallback: just connect the points directly
+                newPathSegment = [lastPoint, newPoint];
+                document.getElementById('planner-status').innerText = 'Direct segment added (no path found)!';
+            } else {
+                // If it's a new segment, remove the first point to avoid duplicates
+                if (plannedPath.length > 0) {
+                    newPathSegment.shift();
+                }
+                document.getElementById('planner-status').innerText = 'Path segment added!';
+            }
+            plannedPath = plannedPath.concat(newPathSegment);
+            pathPoints.push(newPoint);
+            
+            document.getElementById('num-points-display').innerText = `${pathPoints.length}`;
+            const turningPoints = getTurningPoints(plannedPath);
+            displayTurningPoints(turningPoints);
+            const totalDistance = calculatePathDistance(plannedPath);
+            document.getElementById('total-distance-display').innerText = `${totalDistance.toFixed(0)} cm`;
+            document.getElementById('play-btn').disabled = false;
+            setMode('settingEnd');
+            drawStaticScene();
+        }
+        
+        drawStaticScene();
+    }
+
+    /**
+     * Plays the robot animation along the planned path.
+     */
+    function playAnimation() {
+        if (plannedPath.length < 2) return;
+        stopAnimation();
+
+        document.getElementById('play-btn').disabled = true;
+        document.getElementById('stop-btn').disabled = false;
+        document.getElementById('set-start-btn').disabled = true;
+        document.getElementById('add-point-btn').disabled = true;
+        document.getElementById('reset-btn').disabled = true;
+        document.getElementById('turn-type').disabled = true;
+
+        // Initialize animation state
+        pathIndex = 0;
+        robot.moving = true;
+
+        // Set robot position to first point in plannedPath
+        robot.x = plannedPath[0].x;
+        robot.y = plannedPath[0].y;
+        robot.angle = -Math.PI / 2; // Or calculate initial angle if needed
+
+        animate();
+    }
+    
+    /**
+     * The main animation loop, implementing a pure pursuit-like path follower.
+     */
+    function animate() {
+        if (!robot.moving) return;
+
+        // NEW: Check if the robot has reached the end point and stop
+        const lastPoint = plannedPath[plannedPath.length - 1];
+        const distToFinalPoint = new Vector(robot.x, robot.y).distance(lastPoint);
+        if (distToFinalPoint < STOP_THRESHOLD_PX) {
+            stopAnimation();
+            document.getElementById('planner-status').innerText = 'Animation finished!';
+            return;
+        }
+
+        // Clear canvas and redraw static elements
+        drawStaticScene();
+        
+        // Stop condition
+        if (pathIndex >= plannedPath.length) {
+            stopAnimation();
+            document.getElementById('planner-status').innerText = 'Animation finished!';
+            return;
+        }
+
+        const dt = 16 / 1000; // Time step in seconds (assuming ~60fps)
+        const speed_cm_s = 20;
+
+        // Find the lookahead point on the path
+        let lookaheadPoint = null;
+        for (let i = pathIndex; i < plannedPath.length - 1; i++) {
+            const p1 = plannedPath[i];
+            const p2 = plannedPath[i + 1];
+
+            // Check if the lookahead distance from the robot intersects the path segment
+            const dist_to_p1 = new Vector(robot.x, robot.y).distance(p1);
+            if (dist_to_p1 > LOOKAHEAD_DISTANCE_PX) {
+                lookaheadPoint = p1; // If we haven't reached lookahead yet, use the next point
+                pathIndex = i;
+                break;
+            } else {
+                // If we're past p1, check the next segment
+                const segment_vector = new Vector(p2.x - p1.x, p2.y - p1.y);
+                const robot_vector = new Vector(robot.x - p1.x, robot.y - p1.y);
+                const t = (robot_vector.x * segment_vector.x + robot_vector.y * segment_vector.y) / (segment_vector.x * segment_vector.x + segment_vector.y * segment_vector.y);
+                if (t >= 0 && t <= 1) {
+                    const closest_point = new Vector(p1.x + t * segment_vector.x, p1.y + t * segment_vector.y);
+                    const dist_to_closest = new Vector(robot.x, robot.y).distance(closest_point);
+                    if (dist_to_closest > LOOKAHEAD_DISTANCE_PX) {
+                         // The intersection is on this segment
+                         lookaheadPoint = new Vector(p1.x + t * segment_vector.x, p1.y + t * segment_vector.y);
+                         pathIndex = i;
+                         break;
+                    }
+                }
+            }
+        }
+        
+        if (!lookaheadPoint) {
+            // If no lookahead point is found, go to the last point
+            lookaheadPoint = plannedPath[plannedPath.length - 1];
+            pathIndex = plannedPath.length - 1;
+        }
+
+        const dx = lookaheadPoint.x - robot.x;
+        const dy = lookaheadPoint.y - robot.y;
+        
+        // Target angle to face the lookahead point
+        const targetAngle = Math.atan2(dy, dx) + Math.PI / 2;
+        
+        // Calculate the angle difference
+        let angleDiff = targetAngle - robot.angle;
+        while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
+        while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
+
+        const turnThreshold = 0.05; // radians
+
+        let leftSpeed, rightSpeed;
+        
+        if (Math.abs(angleDiff) > turnThreshold) {
+            // Turning phase
+            if (turnType === 'axial') {
+                leftSpeed = angleDiff > 0 ? -speed_cm_s : speed_cm_s;
+                rightSpeed = angleDiff > 0 ? speed_cm_s : -speed_cm_s;
+            } else { // Pivot Turn
+                if (angleDiff > 0) { // Turn left, pivot on right wheel
+                    leftSpeed = speed_cm_s;
+                    rightSpeed = 0;
+                } else { // Turn right, pivot on left wheel
+                    leftSpeed = 0;
+                    rightSpeed = speed_cm_s;
+                }
+            }
+        } else {
+            // Moving forward phase
+            leftSpeed = speed_cm_s;
+            rightSpeed = speed_cm_s;
+        }
+        
+        // Apply physics to update robot state
+        updateRobotPosition(robot, dt, leftSpeed, rightSpeed);
+
+        // Draw robot in new position
+        drawRobot();
+
+        // Snap robot to the path point for perfect centering
+        robot.x = lookaheadPoint.x;
+        robot.y = lookaheadPoint.y;
+
+        // Continue animation
+        animationFrameId = requestAnimationFrame(animate);
+    }
+    
+    /**
+     * Updates the robot's position and angle based on differential drive kinematics.
+     * This version corrects the direction of movement to match the robot's visual front.
+     * @param {object} robot The robot object.
+     * @param {number} dt The time step in seconds.
+     * @param {number} leftSpeed Left wheel speed in cm/s.
+     * @param {number} rightSpeed Right wheel speed in cm/s.
+     */
+    function updateRobotPosition(robot, dt, leftSpeed, rightSpeed) {
+        const L_cm = WHEEL_SPACING_CM;
+        
+        const leftSpeedPx = convertToPx(leftSpeed, 'y');
+        const rightSpeedPx = convertToPx(rightSpeed, 'y');
+        const L_px = convertToPx(L_cm, 'x');
+
+        const v_center_px = (leftSpeedPx + rightSpeedPx) / 2;
+        const omega_rad_s = (rightSpeedPx - leftSpeedPx) / L_px;
+
+        robot.angle += omega_rad_s * dt;
+
+        // Corrected movement vector to align with the robot's visual front (local negative Y axis)
+        robot.x += v_center_px * Math.cos(robot.angle - Math.PI / 2) * dt;
+        robot.y += v_center_px * Math.sin(robot.angle - Math.PI / 2) * dt;
+    }
+    
+    function stopAnimation() {
+        if (animationFrameId) {
+            cancelAnimationFrame(animationFrameId);
+            animationFrameId = null;
+        }
+
+        document.getElementById('play-btn').disabled = (plannedPath.length === 0);
+        document.getElementById('stop-btn').disabled = true;
+        document.getElementById('set-start-btn').disabled = false;
+        document.getElementById('add-point-btn').disabled = false;
+        document.getElementById('reset-btn').disabled = false;
+        document.getElementById('turn-type').disabled = false;
+
+        drawStaticScene(); // Re-draw the static scene to clear the robot
+    }
+
+
+    /**
+     * Calculates the total path distance in centimeters.
+     */
+    function calculatePathDistance(path) {
+        if (path.length < 2) return 0;
+        let totalDistance = 0;
+        for (let i = 1; i < path.length; i++) {
+            const p1_cm_x = convertToCm(path[i-1].x, 'x');
+            const p1_cm_y = convertToCm(path[i-1].y, 'y');
+            const p2_cm_x = convertToCm(path[i].x, 'x');
+            const p2_cm_y = convertToCm(path[i].y, 'y');
+
+            const dx = p2_cm_x - p1_cm_x;
+            const dy = p2_cm_y - p1_cm_y;
+            totalDistance += Math.sqrt(dx * dx + dy * dy);
+        }
+        return totalDistance;
+    }
+
+    function drawCircle(x, y, color, ctx, radius = 1) {
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, 2 * Math.PI);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.stroke();
+    }
+    
+    function drawPath(path, ctx) {
+        ctx.beginPath();
+        ctx.strokeStyle = 'green';
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.moveTo(path[0].x, path[0].y);
+        for (let i = 1; i < path.length; i++) {
+            ctx.lineTo(path[i].x, path[i].y);
+        }
+        ctx.stroke();
+    }
+
+    /**
+     * Finds and calculates turning points and angles in a given path.
+     * This version ensures the final destination is also included as a turning point.
+     */
+    function getTurningPoints(path) {
+        if (path.length < 3) return [];
+        const turningPoints = [];
+        
+        // Find intermediate turning points
+        for (let i = 1; i < path.length - 1; i++) {
+            const p1 = path[i - 1];
+            const p2 = path[i];
+            const p3 = path[i + 1];
+
+            // Calculate vectors for the incoming and outgoing segments
+            const v1 = { x: p2.x - p1.x, y: p2.y - p1.y };
+            const v2 = { x: p3.x - p2.x, y: p3.y - p2.y };
+            
+            // Calculate the angle using Math.atan2
+            const angle1 = Math.atan2(v1.y, v1.x);
+            const angle2 = Math.atan2(v2.y, v2.x);
+            
+            let angleDiff = (angle2 - angle1) * 180 / Math.PI;
+
+            // Normalize angle to be between -180 and 180
+            if (angleDiff > 180) angleDiff -= 360;
+            if (angleDiff < -180) angleDiff += 360;
+            
+            // Check if there is a significant turn (e.g., more than 5 degrees)
+            if (Math.abs(angleDiff) > 5) {
+                turningPoints.push({
+                    point: p2,
+                    angle: angleDiff.toFixed(2)
+                });
+            }
+        }
+        
+        // Add the final point as a turning point (as it's the destination)
+        if (path.length >= 2) {
+            const lastPoint = path[path.length - 1];
+            const prevPoint = path[path.length - 2];
+            const finalAngle = Math.atan2(lastPoint.y - prevPoint.y, lastPoint.x - prevPoint.x) * 180 / Math.PI;
+            
+            turningPoints.push({
+                point: lastPoint,
+                angle: finalAngle.toFixed(2),
+                note: "(Final Destination)"
+            });
+        }
+        
+        return turningPoints;
+    }
+
+    /**
+     * Displays the calculated turning points and angles in the UI.
+     */
+    function displayTurningPoints(turningPoints) {
+        const listElement = document.getElementById('turning-points-list');
+        listElement.innerHTML = ''; // Clear previous list
+        if (turningPoints.length === 0) {
+            listElement.innerHTML = `<li class="text-sm text-gray-500">The path is relatively straight, no significant turns detected.</li>`;
+        } else {
+            turningPoints.forEach((tp, index) => {
+                const cmX = convertToCm(tp.point.x, 'x').toFixed(0);
+                const cmY = convertToCm(tp.point.y, 'y').toFixed(0);
+                const li = document.createElement('li');
+                li.innerHTML = `
+                    <p class="font-semibold">Turn ${index + 1}:</p>
+                    <p class="text-xs">Point: (${cmX} cm, ${cmY} cm)</p>
+                    <p class="text-xs">Angle: ${tp.angle}° ${tp.note ? tp.note : ''}</p>
+                `;
+                listElement.appendChild(li);
+            });
+        }
+    }
+</script>
+
+</body>
+</html>

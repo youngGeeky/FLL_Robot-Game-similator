@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Robot Path Planner</title>
+  <style>
+    :root{--accent:#4b3cff;--muted:#f1f4f8}
+    body{font-family:Inter,system-ui,Arial;margin:0;background:linear-gradient(180deg,#eef2f7 0%,#fff 100%);} 
+    .app{display:flex;gap:20px;padding:28px}
+    .left{width:320px}
+    .card{background:white;border-radius:12px;box-shadow:0 6px 18px rgba(20,30,60,.08);padding:18px;margin-bottom:18px}
+    h3{margin:0 0 12px 0}
+    button{display:block;width:100%;padding:12px;border-radius:10px;border:0;font-weight:700;margin-bottom:8px}
+    .primary{background:var(--accent);color:white}
+    .ghost{background:#e9edf8;color:#222}
+    .controls select, .controls .info{width:100%;padding:10px;border-radius:8px;border:1px solid #eee;margin-bottom:10px}
+
+    /* Map area */
+    .map-wrap{flex:1;display:flex;align-items:center;justify-content:center}
+    .map{position:relative;border-radius:18px;padding:18px;background:white;box-shadow:0 12px 30px rgba(40,50,90,.08)}
+    .map-canvas{position:relative;width:1100px;height:520px;border-radius:8px;overflow:hidden}
+    .bg-img{position:absolute;inset:0;background-size:cover;background-position:center}
+    svg.overlay{position:absolute;inset:0;width:100%;height:100%}
+
+    /* Robot styling */
+    .robot{filter:drop-shadow(0 6px 12px rgba(0,0,0,.25))}
+
+    /* status */
+    .small{font-size:13px;color:#475569}
+    .path-list{max-height:160px;overflow:auto;border:1px dashed #eef2f;padding:8px;border-radius:8px}
+
+    /* responsive */
+    @media(max-width:1100px){.map-canvas{width:900px;height:420px}}    
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="left">
+      <div class="card controls">
+        <h3>Path Planner</h3>
+        <div style="margin-bottom:8px;" class="small">Controls</div>
+        <button id="setStart" class="primary">Set Start Point</button>
+        <button id="addPoint" class="ghost">Add Next Point</button>
+        <label class="small">Turning Style</label>
+        <select id="turnType">
+          <option value="about">Turn About Axis (rotate in place)</option>
+          <option value="pivot">Pivot Turn (one wheel stationary)</option>
+        </select>
+        <button id="play" class="ghost">Play Animation</button>
+        <button id="stop" class="ghost">Stop Animation</button>
+        <button id="reset" class="primary">Reset Path</button>
+      </div>
+
+      <div class="card">
+        <h3>Status</h3>
+        <div class="small">Click on the map to set a point after clicking a button.</div>
+        <div style="margin-top:10px" id="status">
+          <div class="small">Status: <span id="statText">Ready</span></div>
+          <div class="small">Number of Points: <strong id="npoints">0</strong></div>
+          <div class="small">Total Distance: <strong id="totalDist">0</strong> cm</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Path Details</h3>
+        <div class="small">Turning Points and Angles:</div>
+        <div class="path-list" id="pathDetails">No path planned.</div>
+        <div style="margin-top:10px" class="small">Robot wheel configuration:</div>
+        <select id="wheelPos">
+          <option value="rear">Two wheels at rear (default)</option>
+          <option value="front">Two wheels at front</option>
+        </select>
+        <button onclick="converttocode()">convert to code</button>
+      </div>
+    </div>
+
+    <div class="map-wrap">
+      <div class="map card">
+        <div class="map-canvas" id="mapCanvas">
+          <div class="bg-img" id="bg" style="background-image:url('resources/path_diagram.jpg')"></div>
+          <svg class="overlay" id="svgOverlay" viewBox="0 0 1100 520" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <filter id="glow"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></feMerge></filter>
+            </defs>
+            <g id="paths"></g>
+            <g id="points"></g>
+            <g id="robotLayer" class="robot"></g>
+          </svg>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+// --- Config ---
+// adjust this to match your image scale: pixels per cm
+let pixelsPerCm = 6.5; // default: tune to make distances correspond to image
+
+const svg = document.getElementById('svgOverlay');
+const ptsLayer = document.getElementById('points');
+const pathsLayer = document.getElementById('paths');
+const robotLayer = document.getElementById('robotLayer');
+const mapCanvas = document.getElementById('mapCanvas');
+const bg = document.getElementById('bg');
+
+let mode = null; // 'start' or 'add'
+let points = []; // array of {x,y}
+let anim = null;
+let animState = {playing:false, idx:0, t:0};
+
+// buttons
+const setStartBtn = document.getElementById('setStart');
+const addPointBtn = document.getElementById('addPoint');
+const playBtn = document.getElementById('play');
+const stopBtn = document.getElementById('stop');
+const resetBtn = document.getElementById('reset');
+const turnType = document.getElementById('turnType');
+const wheelPos = document.getElementById('wheelPos');
+
+setStartBtn.onclick = ()=>{mode='start'; document.getElementById('statText').innerText='Click to set START point'};
+addPointBtn.onclick = ()=>{mode='add'; document.getElementById('statText').innerText='Click to add NEXT point'};
+resetBtn.onclick = ()=>{resetPath()};
+playBtn.onclick = ()=>{startAnimation()};
+stopBtn.onclick = ()=>{stopAnimation()};
+
+mapCanvas.addEventListener('click', e=>{
+  if(!mode) return;
+  // compute SVG coordinates
+  const rect = mapCanvas.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) * (1100/rect.width);
+  const sy = (e.clientY - rect.top) * (520/rect.height);
+  if(mode==='start'){
+    points = [{x:sx,y:sy}];
+  } else if(mode==='add'){
+    points.push({x:sx,y:sy});
+  }
+  mode = null;
+  document.getElementById('statText').innerText='Ready';
+  renderAll();
+});
+
+function renderAll(){
+  clearSVG();
+  renderPath();
+  renderPoints();
+  renderRobotStatic();
+  updateStatus();
+  updatePathDetails();
+}
+
+function clearSVG(){
+  ptsLayer.innerHTML=''; pathsLayer.innerHTML=''; robotLayer.innerHTML='';
+}
+
+// the funtions for converting the path to code using ChatGPT API
+function converttocode() {
+  const pathDetails = document.getElementById('pathDetails').innerText;
+  if (!pathDetails || pathDetails.trim() === 'No path planned.') {
+    alert('No path planned to convert.');
+    return;
+  }
+  console.log('Converting path details to code:', pathDetails);
+  // Example: Send to OpenAI ChatGPT API (replace YOUR_API_KEY and endpoint as needed)
+  fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer YOUR_API_KEY'
+    },
+    body: JSON.stringify({
+      model: 'gpt-3.5-turbo',
+      messages: [
+        { role: 'system', content: 'Convert the following robot path details into LEGO Mindstorms Python code.' },
+        { role: 'user', content: pathDetails }
+      ]
+    })
+  })
+  .then(response => response.json())
+  .then(data => {
+    // Show the result (code) to the user
+    alert(data.choices[0].message.content);
+  })
+  .catch(err => {
+    alert('Error sending to ChatGPT API: ' + err);
+  });
+}
+
+function renderPoints(){
+  // draw small dots
+  points.forEach((p,i)=>{
+    const g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    const r = i===0?6:5; // start slightly larger
+    const circle = document.createElementNS('http://www.w3.org/2000/svg','circle');
+    circle.setAttribute('cx',p.x); circle.setAttribute('cy',p.y); circle.setAttribute('r',r);
+    circle.setAttribute('fill', i===0? '#0b76ff':'#ef4444');
+    circle.setAttribute('stroke','#0b7f36'); circle.setAttribute('stroke-width',3);
+    circle.setAttribute('filter','url(#glow)');
+    g.appendChild(circle);
+    ptsLayer.appendChild(g);
+  });
+}
+
+function renderPath(){
+  if(points.length<2) return;
+  // create a centered polyline
+  const d = points.map(p=>`${p.x},${p.y}`).join(' ');
+  const line = document.createElementNS('http://www.w3.org/2000/svg','polyline');
+  line.setAttribute('points',d);
+  line.setAttribute('fill','none');
+  line.setAttribute('stroke','#0b7f36');
+  line.setAttribute('stroke-width',6);
+  line.setAttribute('stroke-linecap','round');
+  line.setAttribute('stroke-linejoin','round');
+  pathsLayer.appendChild(line);
+}
+
+function renderRobotStatic(){
+  // draw robot at first point if exists
+  if(points.length===0) return;
+  const p = points[0];
+  const heading = points.length>1? Math.atan2(points[1].y-p.y, points[1].x-p.x) : 0;
+  drawRobot(p.x,p.y,heading);
+}
+
+function drawRobot(cx, cy, heading, opts = {}) {
+  robotLayer.innerHTML = '';
+  const robotW = 48, robotH = 38;
+  const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  g.setAttribute('transform', `translate(${cx},${cy}) rotate(${heading * 180 / Math.PI})`);
+  // body
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('x', -robotW / 2); rect.setAttribute('y', -robotH / 2);
+  rect.setAttribute('width', robotW); rect.setAttribute('height', robotH);
+  rect.setAttribute('rx', 6); rect.setAttribute('fill', '#4b5563');
+  g.appendChild(rect);
+  // wheels (top and bottom)
+  const wheelW = 16, wheelH = 8;
+  const topWheel = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  topWheel.setAttribute('x', -wheelW / 2);
+  topWheel.setAttribute('y', -robotH / 2 - 10); // above robot
+  topWheel.setAttribute('width', wheelW);
+  topWheel.setAttribute('height', wheelH);
+  topWheel.setAttribute('rx', 3);
+  topWheel.setAttribute('fill', '#111827');
+  const bottomWheel = topWheel.cloneNode();
+  bottomWheel.setAttribute('y', robotH / 2 + 2); // below robot
+  g.appendChild(topWheel); g.appendChild(bottomWheel);
+  // sensor nose
+  const nose = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  nose.setAttribute('cx', robotW / 2 - 6); nose.setAttribute('cy', 0); nose.setAttribute('r', 6); nose.setAttribute('fill', '#ef4444');
+  g.appendChild(nose);
+  robotLayer.appendChild(g);
+}
+
+// compute total distance in cm
+function computeTotalDistance(){
+  let d=0;
+  for(let i=1;i<points.length;i++) d+=dist(points[i-1],points[i]);
+  return d/pixelsPerCm;
+}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);} 
+
+function updateStatus(){
+  document.getElementById('npoints').innerText = points.length;
+  document.getElementById('totalDist').innerText = computeTotalDistance().toFixed(1);
+}
+
+function updatePathDetails(){
+  const el = document.getElementById('pathDetails');
+  if(points.length<2){ el.innerText='No path planned.'; return; }
+  // compute angles at interior points
+  let html='';
+  for(let i=1;i<points.length;i++){
+    const p0 = points[i-1]; const p1=points[i];
+    const segmentDist = dist(p0,p1)/pixelsPerCm;
+    html+=`<div style="margin-bottom:6px"><strong>Segment ${i}:</strong> distance ${segmentDist.toFixed(1)} cm`;
+    if(i<points.length-1){
+      const p2 = points[i+1];
+      const a1 = Math.atan2(p1.y-p0.y,p1.x-p0.x);
+      const a2 = Math.atan2(p2.y-p1.y,p2.x-p1.x);
+      let delta = (a2 - a1) * 180/Math.PI; // degrees
+      delta = ((delta+540)%360)-180; // normalize to [-180,180]
+      html += `<br><span class="small">turn at point ${i+1}: ${delta.toFixed(1)}° (${turnType.value==='about'?'about axis':'pivot'})</span>`;
+    }
+    html+='</div>';
+  }
+  el.innerHTML = html;
+}
+
+// ---------------- Animation ----------------
+
+function startAnimation(){
+  if(points.length<2) return alert('Need at least two points to play');
+  if(animState.playing) return;
+  animState = {playing:true, idx:0, t:0};
+  anim = requestAnimationFrame(step);
+}
+function stopAnimation(){ if(anim){ cancelAnimationFrame(anim); anim=null; animState.playing=false;} }
+
+function step(ts){
+  if(!animState.playing) return;
+  // animate along segments with fixed speed (px per second)
+  const speed = 120; // px per sec (adjustable)
+  const dt = 1/60; // approx frame
+  // if at final
+  if(animState.idx >= points.length-1){ stopAnimation(); return; }
+  const pA = points[animState.idx];
+  const pB = points[animState.idx+1];
+  const segLen = dist(pA,pB);
+  let travel = speed * dt;
+  animState.t += travel;
+  let frac = Math.min(animState.t/segLen,1);
+  // current position
+  const cx = pA.x + (pB.x-pA.x)*frac;
+  const cy = pA.y + (pB.y-pA.y)*frac;
+  // heading is current segment angle
+  const heading = Math.atan2(pB.y-pA.y,pB.x-pA.x);
+  // if just reached end, handle turning differently based on type
+  if(frac>=1){
+    // reached pB, move to next segment and perform turn
+    animState.idx++;
+    animState.t = 0;
+    // if there is another segment, do turn animation
+    if(animState.idx < points.length-1){
+      const from = heading; // current heading
+      const next = Math.atan2(points[animState.idx+1].y - points[animState.idx].y, points[animState.idx+1].x - points[animState.idx].x);
+      const delta = normalizeAngle(next - from);
+      // perform rotation animation synchronously
+      if(turnType.value==='about'){
+        // rotate in place: animate rotation over 400ms
+        const duration = 400; // ms
+        const start = performance.now();
+        const center = points[animState.idx];
+        return rotateInPlace(start, duration, from, next, center, ()=>{ anim = requestAnimationFrame(step); });
+      } else {
+        // pivot turn: rotate about a wheel (approx corner)
+        // choose pivot side depending on sign of delta
+        const pivotIsLeft = delta>0; // if positive (left turn) pivot on right wheel
+        const pivotPoint = getPivotPoint(points[animState.idx], from, pivotIsLeft);
+        const duration = 600;
+        const start = performance.now();
+        return rotateAboutPivot(start,duration,from,next,pivotPoint,()=>{ anim = requestAnimationFrame(step); });
+      }
+    }
+  }
+  // draw robot at cx,cy with heading
+  renderMovingRobot(cx,cy,heading);
+  anim = requestAnimationFrame(step);
+}
+
+function renderMovingRobot(cx, cy, heading) {
+  robotLayer.innerHTML = '';
+  const robotW = 48, robotH = 38;
+  const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  g.setAttribute('transform', `translate(${cx},${cy}) rotate(${heading * 180 / Math.PI})`);
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('x', -robotW / 2); rect.setAttribute('y', -robotH / 2);
+  rect.setAttribute('width', robotW); rect.setAttribute('height', robotH); rect.setAttribute('rx', 6); rect.setAttribute('fill', '#374151');
+  g.appendChild(rect);
+  // wheels (top and bottom)
+  const wheelW = 16, wheelH = 8;
+  const topWheel = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  topWheel.setAttribute('x', -wheelW / 2);
+  topWheel.setAttribute('y', -robotH / 2 - 10); // above robot
+  topWheel.setAttribute('width', wheelW);
+  topWheel.setAttribute('height', wheelH);
+  topWheel.setAttribute('rx', 3);
+  topWheel.setAttribute('fill', '#0f172a');
+  const bottomWheel = topWheel.cloneNode();
+  bottomWheel.setAttribute('y', robotH / 2 + 2); // below robot
+  g.appendChild(topWheel); g.appendChild(bottomWheel);
+  const nose = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  nose.setAttribute('cx', robotW / 2 - 6); nose.setAttribute('cy', 0); nose.setAttribute('r', 6); nose.setAttribute('fill', '#ef4444');
+  g.appendChild(nose);
+  robotLayer.appendChild(g);
+}
+
+function rotateInPlace(start,duration,from,to,center,cb){
+  const now = performance.now();
+  const t = Math.min((now-start)/duration,1);
+  const ang = from + (to-from)*easeInOutCubic(t);
+  // draw robot at center rotated
+  renderMovingRobot(center.x,center.y,ang);
+  if(t<1) return requestAnimationFrame(()=>rotateInPlace(start,duration,from,to,center,cb));
+  cb();
+}
+
+function rotateAboutPivot(start,duration,from,to,pivot,cb){
+  const now = performance.now();
+  const t = Math.min((now-start)/duration,1);
+  const ang = from + (to-from)*easeInOutCubic(t);
+  // compute robot center from pivot and rotation
+  // robot center initial at points[animState.idx]
+  const centerStart = points[animState.idx];
+  const offsetX = centerStart.x - pivot.x; const offsetY = centerStart.y - pivot.y;
+  const cos = Math.cos(ang); const sin = Math.sin(ang);
+  // rotate initial offset by (ang - from)
+  const rot = rotatePoint(offsetX,offsetY, ang - from);
+  const cx = pivot.x + rot.x; const cy = pivot.y + rot.y;
+  renderMovingRobot(cx,cy,ang);
+  if(t<1) return requestAnimationFrame(()=>rotateAboutPivot(start,duration,from,to,pivot,cb));
+  cb();
+}
+
+function getPivotPoint(center,heading,pivotIsLeft){
+  // approximate pivot wheel position relative to robot center
+  const robotW=48, robotH=38; const wheelOffsetY = robotH/2 + (wheelPos.value==='rear'?8:-8);
+  // choose left or right wheel x position
+  const wx = pivotIsLeft? -robotW/2 -2 : robotW/2 +2;
+  const wy = -8 + wheelOffsetY;
+  // rotate wheel vector by heading
+  const rx = center.x + (wx*Math.cos(heading) - wy*Math.sin(heading));
+  const ry = center.y + (wx*Math.sin(heading) + wy*Math.cos(heading));
+  return {x:rx,y:ry};
+}
+
+function rotatePoint(x,y,theta){
+  const c = Math.cos(theta), s=Math.sin(theta);
+  return {x: x*c - y*s, y: x*s + y*c};
+}
+
+function normalizeAngle(a){
+  while(a<=-Math.PI) a+=2*Math.PI; while(a>Math.PI) a-=2*Math.PI; return a;
+}
+
+function easeInOutCubic(t){ return t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2; }
+
+// utility: update when wheel pos or points change
+wheelPos.addEventListener('change', ()=>{ renderAll(); });
+turnType.addEventListener('change', ()=>{ updatePathDetails(); });
+
+function resetPath(){ points=[]; stopAnimation(); renderAll(); }
+
+// initialization
+renderAll();
+
+</script>
+</body>
+</html>
